@@ -1036,7 +1036,8 @@ async function geckoFetch(pathname, timeoutMs = 5000) {
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`https://api.coingecko.com/api/v3${pathname}`, {
-      headers: { accept: "application/json" },
+      // CoinGecko rejects requests without a descriptive User-Agent (Workers send none).
+      headers: { accept: "application/json", "user-agent": "TonTrack/1.0 (+https://tontrack-app-edge.vishu-vishal264.workers.dev)" },
       signal: controller.signal,
     });
     const text = await response.text();
@@ -3207,11 +3208,22 @@ async function collectGiftFloorSnapshotsNow({ force = false } = {}) {
   return giftSnapshotCollectorPromise;
 }
 
+// On the Cloudflare edge a Worker cannot fetch another workers.dev Worker on the
+// same account over HTTP, so registry reads go through the REGISTRY_SERVICE
+// binding when the edge has installed one.
+function registryAwareFetch(url, init) {
+  const registryFetch = globalThis.__tontrackRegistryFetch;
+  if (typeof registryFetch === "function" && giftRegistryReadUrl && String(url).startsWith(giftRegistryReadUrl)) {
+    return registryFetch(url, init);
+  }
+  return fetch(url, init);
+}
+
 async function marketJson(url, options = {}, timeoutMs = 7000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await registryAwareFetch(url, {
       method: options.method || "GET",
       headers: marketHeaders(options.headers || {}),
       body: options.body ? JSON.stringify(options.body) : undefined,

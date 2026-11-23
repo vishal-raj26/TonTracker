@@ -30,3 +30,11 @@ test("strips out-of-scope identity assets from proxied wallet responses", () => 
 test("declares a stable heavy API origin", () => {
   assert.match(config, /"HEAVY_API_ORIGIN": "https:\/\/tontracker-production-ac6b9dd1\.up\.railway\.app"/);
 });
+
+test("server registry reads use the edge service binding instead of same-account workers.dev HTTP", () => {
+  const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
+  assert.match(server, /function registryAwareFetch\(url, init\)/);
+  assert.match(server, /globalThis\.__tontrackRegistryFetch/);
+  assert.match(server, /const response = await registryAwareFetch\(url, \{/);
+  assert.match(worker, /globalThis\.__tontrackRegistryFetch = env\.REGISTRY_SERVICE/);
+});
