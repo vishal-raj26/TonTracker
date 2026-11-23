@@ -3,6 +3,7 @@
   "main": "cloudflare/tontrack-app-edge.mjs",
   "compatibility_date": "2026-08-24",
   "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env", "enable_nodejs_http_server_modules"],
+  "observability": { "logs": { "enabled": true, "invocation_logs": true } },
   "vars": {
     "TONTRACK_MODE": "app-server",
     "REGISTRY_PRELOAD": "0",

@@ -8,10 +8,16 @@ const worker = fs.readFileSync(path.join(root, "cloudflare", "tontrack-app-edge.
 const config = fs.readFileSync(path.join(root, "wrangler-app.jsonc"), "utf8");
 
 test("proxies only the CPU-heavy wallet aggregate while retaining edge APIs", () => {
-  assert.match(worker, /pathname === "\/api\/wallet" && request\.method === "GET"/);
+  assert.match(worker, /HEAVY_GET_PATHS\.has\(pathname\) && request\.method === "GET"/);
   assert.match(worker, /await proxyHeavyWalletImport\(request, env, ctx\)/);
   assert.match(worker, /return proxied \|\| nodeHandler\.fetch/);
   assert.doesNotMatch(worker, /pathname\.startsWith\("\/api\/"\).*proxyHeavyWalletImport/s);
+});
+
+test("sends gift and sticker discovery to the heavy origin, not the free-plan edge", () => {
+  const paths = worker.match(/const HEAVY_GET_PATHS = new Set\(\[([^\]]*)\]\)/);
+  assert.ok(paths, "HEAVY_GET_PATHS must be declared");
+  for (const route of ["/api/wallet", "/api/collectibles", "/api/nfts"]) assert.match(paths[1], new RegExp(`"${route.replace(/\//g, "\\/")}"`));
 });
 
 test("strips out-of-scope identity assets from proxied wallet responses", () => {
