@@ -101,6 +101,7 @@ async function d1RegistryJson(route = "", options = {}, directTimeoutMs = 15000)
       return payload;
     } catch (error) {
       lastError = error;
+      console.warn(`[gift-registry] ${route} via ${candidate.url.split("/").slice(0, 3).join("/")} failed: ${error?.message || error}`);
     }
   }
   giftRegistryUnavailableUntil = Date.now() + 30 * 1000;

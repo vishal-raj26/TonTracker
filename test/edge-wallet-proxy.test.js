@@ -8,7 +8,8 @@ const worker = fs.readFileSync(path.join(root, "cloudflare", "tontrack-app-edge.
 const config = fs.readFileSync(path.join(root, "wrangler-app.jsonc"), "utf8");
 
 test("proxies only the CPU-heavy wallet aggregate while retaining edge APIs", () => {
-  assert.match(worker, /HEAVY_GET_PATHS\.has\(pathname\) && request\.method === "GET"/);
+  assert.match(worker, /if \(isHeavyRequest\(pathname, request\.method\)\) \{/);
+  assert.match(worker, /HEAVY_GET_PATHS\.has\(pathname\) && method === "GET"/);
   assert.match(worker, /await proxyHeavyWalletImport\(request, env, ctx\)/);
   assert.match(worker, /return proxied \|\| nodeHandler\.fetch/);
   assert.doesNotMatch(worker, /pathname\.startsWith\("\/api\/"\).*proxyHeavyWalletImport/s);
@@ -17,7 +18,7 @@ test("proxies only the CPU-heavy wallet aggregate while retaining edge APIs", ()
 test("sends gift and sticker discovery to the heavy origin, not the free-plan edge", () => {
   const paths = worker.match(/const HEAVY_GET_PATHS = new Set\(\[([^\]]*)\]\)/);
   assert.ok(paths, "HEAVY_GET_PATHS must be declared");
-  for (const route of ["/api/wallet", "/api/collectibles", "/api/nfts"]) assert.match(paths[1], new RegExp(`"${route.replace(/\//g, "\\/")}"`));
+  for (const route of ["/api/wallet", "/api/collectibles", "/api/nfts", "/api/gift-detail-data"]) assert.match(paths[1], new RegExp(`"${route.replace(/\//g, "\\/")}"`));
 });
 
 test("strips out-of-scope identity assets from proxied wallet responses", () => {
@@ -37,4 +38,11 @@ test("server registry reads use the edge service binding instead of same-account
   assert.match(server, /globalThis\.__tontrackRegistryFetch/);
   assert.match(server, /const response = await registryAwareFetch\(url, \{/);
   assert.match(worker, /globalThis\.__tontrackRegistryFetch = env\.REGISTRY_SERVICE/);
+});
+
+test("gift floor, stats and registry lookups are served by the heavy origin", () => {
+  const prices = worker.match(/const HEAVY_PRICE_PATHS = new Set\(\[([^\]]*)\]\)/);
+  assert.ok(prices);
+  for (const route of ["/api/gift-model-floors/bulk", "/api/gift-model-stats"]) assert.ok(prices[1].includes(`"${route}"`));
+  assert.match(worker, /pathname\.startsWith\("\/api\/gift-registry\/"\)/);
 });

@@ -6,7 +6,15 @@ const nodeHandler = httpServerHandler(serverModule.server);
 // Wallet aggregation and gift/sticker discovery + pricing fan out into many
 // TonAPI and registry calls, which exceed the Workers free-plan subrequest and
 // CPU limits. Serve them from the Railway heavy origin instead.
-const HEAVY_GET_PATHS = new Set(["/api/wallet", "/api/collectibles", "/api/nfts"]);
+const HEAVY_GET_PATHS = new Set(["/api/wallet", "/api/collectibles", "/api/nfts", "/api/gift-detail-data"]);
+// Gift floor and sales lookups read the gift registry, which the free-plan edge
+// cannot reach reliably; Railway reads it over HTTP without issue.
+const HEAVY_PRICE_PATHS = new Set(["/api/gift-model-floors/bulk", "/api/gift-model-stats"]);
+function isHeavyRequest(pathname, method) {
+  if (HEAVY_GET_PATHS.has(pathname) && method === "GET") return true;
+  if (HEAVY_PRICE_PATHS.has(pathname) && (method === "GET" || method === "POST")) return true;
+  return pathname.startsWith("/api/gift-registry/") && (method === "GET" || method === "POST");
+}
 
 function configureRegistryService(env) {
   globalThis.__tontrackRegistryFetch = env.REGISTRY_SERVICE
@@ -53,7 +61,7 @@ export default {
   async fetch(request, env, ctx) {
     configureRegistryService(env);
     const pathname = new URL(request.url).pathname;
-    if (HEAVY_GET_PATHS.has(pathname) && request.method === "GET") {
+    if (isHeavyRequest(pathname, request.method)) {
       const proxied = await proxyHeavyWalletImport(request, env, ctx);
       return proxied || nodeHandler.fetch(request, env, ctx);
     }
