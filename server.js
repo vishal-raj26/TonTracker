@@ -1404,20 +1404,10 @@ function giftSnapshotPgSsl() {
   return url && !/localhost|127\.0\.0\.1/i.test(url) ? { rejectUnauthorized: false } : false;
 }
 
+// Legacy PostgreSQL snapshot storage was retired: Cloudflare D1 is the source
+// of truth. Callers already treat a missing pool as "no Postgres".
 async function giftSnapshotPool() {
-  if (process.env.TONTRACK_ALLOW_LEGACY_POSTGRES !== "1" || !process.env.DATABASE_URL) return null;
-  if (giftSnapshotPgPool) return giftSnapshotPgPool;
-  try {
-    const { Pool } = require("pg");
-    giftSnapshotPgPool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: giftSnapshotPgSsl() });
-    return giftSnapshotPgPool;
-  } catch (error) {
-    if (!giftSnapshotPgUnavailableLogged) {
-      console.warn(`Postgres snapshot storage unavailable; using local JSON: ${error.message}`);
-      giftSnapshotPgUnavailableLogged = true;
-    }
-    return null;
-  }
+  return null;
 }
 
 async function ensureGiftSnapshotTables() {
@@ -8009,7 +7999,6 @@ function classifyNft(item = {}) {
     (hasPackNumber && hasKnownRarity) ||
     (packName && (packTrait || stickerHost))
   ) return "sticker";
-  console.log(`[NFT-OTHER] ${item.collection?.name || ""} | address: ${item.collection?.address || ""} | traits: ${attributes.map((attr) => attr?.trait_type).join(", ")}`);
   return "other";
 }
 
