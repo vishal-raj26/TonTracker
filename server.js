@@ -853,8 +853,6 @@ function marketHeaders(extra = {}) {
   return {
     accept: "application/json, text/plain, */*",
     "content-type": "application/json",
-    origin: "https://cdn.tgmrkt.io",
-    referer: "https://cdn.tgmrkt.io/",
     "user-agent": "Mozilla/5.0 TonTrack/1.0",
     ...extra,
   };
@@ -880,32 +878,6 @@ async function externalPostJson(url, body, timeoutMs = 7000) {
 }
 
 const getgemsGraphql = (query, variables = {}) => externalPostJson("https://api.getgems.io/graphql", { query, variables }, 8000);
-
-async function xgiftJson(pathname, params = {}, timeoutMs = 7000) {
-  const query = new URLSearchParams();
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === "") return;
-    query.set(key, String(value));
-  });
-  const suffix = query.toString() ? `?${query.toString()}` : "";
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(`https://app-api.xgift.tg${pathname}${suffix}`, {
-      headers: marketHeaders({
-        origin: "https://xgift.tg",
-        referer: "https://xgift.tg/",
-      }),
-      signal: controller.signal,
-    });
-    const text = await response.text();
-    const payload = text ? JSON.parse(text) : null;
-    if (!response.ok) throw new Error(payload?.error || payload?.message || `xgift ${pathname} failed (${response.status})`);
-    return payload;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 
 function xgiftBridge(command, payload = {}, timeoutMs = 7000) {
   const script = path.join(root, "xgift_bridge.py");
@@ -3576,21 +3548,21 @@ async function tonStatSnapshot() {
   return tonStatPromise;
 }
 
+// Jetton charts and market stats come from GeckoTerminal; the tonscan, DeDust
+// and STON.fi chart endpoints used before were all retired by their owners.
+const geckoTerminal = require("./lib/geckoterminal").createGeckoTerminal({
+  fetchJson: (url) => externalJson(url, 4500),
+  friendlyAddress: (address) => {
+    try { return Address.parse(address).toString({ bounceable: true, urlSafe: true }); } catch { return address; }
+  },
+});
+
 async function chartFromBestSources({ address, symbol, range }) {
   const { start, end } = tokenDetailRangeWindow(range);
-  const attempts = [];
   if (address) {
-    const tonscanInterval = { day: 1, week: 14, month: 30, year: 365, all: 1000, "7d": 14, "30d": 30, "24h": 1 }[range] || 1;
-    attempts.push(`https://jetton-index.tonscan.org/public-dyor/chart/${encodeURIComponent(address)}?interval=${tonscanInterval}`);
-    attempts.push(`https://api.dedust.io/v2/assets/${encodeURIComponent(address)}/chart?period=${encodeURIComponent(range)}`);
-    attempts.push(`https://api.dedust.io/v2/prices/${encodeURIComponent(address)}/history?period=${encodeURIComponent(range)}`);
-    attempts.push(`https://api.ston.fi/v1/assets/${encodeURIComponent(address)}/chart?period=${encodeURIComponent(range)}`);
-    attempts.push(`https://api.ston.fi/v1/assets/${encodeURIComponent(address)}/price-history?period=${encodeURIComponent(range)}`);
-  }
-  for (const url of attempts) {
     try {
-      const chart = mapChartPayload(await externalJson(url, 4500));
-      if (chart.length > 1) return { source: url.includes("tonscan") ? "tonscan" : url.includes("dedust") ? "dedust" : "stonfi", points: chart };
+      const points = await geckoTerminal.tokenChart(address, range);
+      if (points.length > 1) return { source: "geckoterminal", points };
     } catch {}
   }
   const nativeTon = isNativeTonSymbol(symbol);
@@ -3649,11 +3621,11 @@ async function tokenDetailData(url) {
   const masterPromise = address ? tonCenter(`/jetton/masters?address=${encodeURIComponent(address)}&limit=1`).catch(() => ({})) : Promise.resolve({});
   const holdersPromise = address ? tonCenter(`/jetton/wallets?jetton_address=${encodeURIComponent(address)}&sort=desc&limit=1000`).catch(() => ({})) : Promise.resolve({});
   const tonApiInfoPromise = address ? externalJson(`https://tonapi.io/v2/jettons/${encodeURIComponent(address)}`, 4500).catch(() => ({})) : Promise.resolve({});
-  const dyorInfoPromise = address ? externalJson(`https://jetton-index.tonscan.org/public-dyor/jettons/${encodeURIComponent(address)}`, 4500).catch(() => ({})) : Promise.resolve({});
+  const geckoInfoPromise = address ? geckoTerminal.tokenInfo(address).catch(() => ({})) : Promise.resolve({});
   const dexPairsPromise = address ? externalJson(`https://api.dexscreener.com/tokens/v1/ton/${encodeURIComponent(address)}`, 4500).catch(() => []) : Promise.resolve([]);
   const tonUsdPromise = tonUsdRate().catch(() => usdTonRate);
-  const [chart, masterPayload, holdersPayload, tonApiInfo, dyorInfo, dexPairsPayload, tonUsd] = await Promise.all([
-    chartPromise, masterPromise, holdersPromise, tonApiInfoPromise, dyorInfoPromise, dexPairsPromise, tonUsdPromise,
+  const [chart, masterPayload, holdersPayload, tonApiInfo, geckoInfo, dexPairsPayload, tonUsd] = await Promise.all([
+    chartPromise, masterPromise, holdersPromise, tonApiInfoPromise, geckoInfoPromise, dexPairsPromise, tonUsdPromise,
   ]);
   const dexPairs = Array.isArray(dexPairsPayload) ? dexPairsPayload : dexPairsPayload?.pairs || [];
   const dexPair = bestDexPair(dexPairs, address);
@@ -3667,20 +3639,14 @@ async function tokenDetailData(url) {
   const buyVolume = 0;
   const sellVolume = 0;
   const ath = chart.points.length ? Math.max(...chart.points.map((point) => point.price)) : 0;
-  const dyorDetails = dyorInfo?.details || {};
-  const dyorMoney = (field) => {
-    const value = dyorDetails?.[field]?.value;
-    const fieldDecimals = Number(dyorDetails?.[field]?.decimals || 0);
-    return value ? decimalAmount(value, fieldDecimals) : 0;
-  };
   const data = {
     source: { chart: chart.source, pool: dexPair ? "dexscreener" : "none", market: dexPair ? "dexscreener" : "none" },
     chart: chart.points,
     metrics: {
-      marketCap: dyorMoney("mcap") || dyorMoney("fdmc") || numberFromPathsAny(dexPair, ["marketCap", "fdv"]) || (supply > 0 && priceUsd > 0 ? supply * priceUsd : null),
-      volume24h: volume24h || dyorMoney("volumeUsd24h") || dyorMoney("volume24hUsd") || null,
-      tvl: tvl || dyorMoney("liquidityUsd") || null,
-      holders: Number(dyorDetails.holdersCount || tonApiInfo?.holders_count || tonApiInfo?.holdersCount || master?.holders_count || master?.holdersCount || 0) || (wallets.length ? wallets.length : null),
+      marketCap: geckoInfo.marketCap || geckoInfo.fdv || numberFromPathsAny(dexPair, ["marketCap", "fdv"]) || (supply > 0 && priceUsd > 0 ? supply * priceUsd : null),
+      volume24h: volume24h || geckoInfo.volume24h || null,
+      tvl: tvl || geckoInfo.liquidityUsd || null,
+      holders: Number(tonApiInfo?.holders_count || tonApiInfo?.holdersCount || master?.holders_count || master?.holdersCount || 0) || (wallets.length ? wallets.length : null),
       ath: ath || null,
       portfolioShare: null,
       concentration,
@@ -4472,32 +4438,7 @@ async function collectibleFloor(collection) {
     }
   } catch {}
   if (chainAddress && !isGiftLookup && !isStickerLookup) {
-    try {
-      const [collectionResult, statsResult] = await Promise.allSettled([
-        marketJson(`https://api.tgmrkt.io/api/v1/collections/${encodeURIComponent(chainAddress)}`, {}, 5000),
-        marketJson(`https://api.tgmrkt.io/api/v1/collections/${encodeURIComponent(chainAddress)}/stats`, {}, 5000),
-      ]);
-      const data = collectionResult.status === "fulfilled" ? collectionResult.value || {} : {};
-      const stats = statsResult.status === "fulfilled" ? statsResult.value || {} : {};
-      const rawFloor = data.floorPrice ?? data.floor_price ?? stats.floorPrice ?? stats.floor_price;
-      const floorTon = nanoTon(rawFloor);
-      if (floorTon > 0) {
-        const volume24hTon = nanoTon(stats.volume24h ?? stats.volume_24h ?? data.volume24h ?? data.volume_24h);
-        addGiftCandidate({
-          floorTon,
-          floorUsd: floorTon * tonRate,
-          volume24hTon,
-          volume24hUsd: volume24hTon * tonRate,
-          change24hPct: Number(stats.change24h ?? stats.change_24h ?? data.change24h ?? data.change_24h ?? 0),
-          sales24h: Number(stats.sales24h ?? stats.sales_24h ?? 0),
-          totalSupply: Number(data.itemsCount ?? data.items_count ?? stats.itemsCount ?? 0),
-          holders: Number(data.holders ?? data.ownersCount ?? stats.holders ?? stats.ownersCount ?? 0),
-          listedCount: Number(data.listedCount ?? data.listed_count ?? stats.listedCount ?? 0),
-          athFloorUsd: null,
-          recentSales: [],
-        }, "tgmrkt");
-      }
-    } catch {}
+    // MRKT collection endpoints now require a signed-in token; skipped.
     try {
       const data = await tonApi(`/nfts/collections/${encodeURIComponent(chainAddress)}`);
       const collectionData = data?.collection || data || {};
@@ -4558,29 +4499,7 @@ async function collectibleFloor(collection) {
       }
     } catch {}
   }
-  if (!isStickerLookup) try {
-    const mrktCollections = await marketJson("https://api.tgmrkt.io/api/v1/gifts/collections", {}, 7000);
-    const found = (mrktCollections || []).find((item) =>
-      matches(item.title, item.name)
-    );
-    if (found) {
-      const floorTon = nanoTon(found.floorPriceNanoTons);
-      const previousFloorTon = nanoTon(found.previousDayFloorPriceNanoTons);
-      if (floorTon > 0) addGiftCandidate({
-        floorTon,
-        floorUsd: floorTon * tonRate,
-        volume24hTon: nanoTon(found.volume),
-        volume24hUsd: nanoTon(found.volume) * tonRate,
-        change24hPct: previousFloorTon > 0 ? ((floorTon - previousFloorTon) / previousFloorTon) * 100 : 0,
-        sales24h: 0,
-        totalSupply: 0,
-        holders: 0,
-        listedCount: 0,
-        athFloorUsd: null,
-        recentSales: [],
-      }, "mrkt");
-    }
-  } catch {}
+  // MRKT collection floors now need a signed-in token; Thermos (above) covers them.
   const query = `query CollectionFloor($address: String!) {
     collection(address: $address) {
       address name floorPrice volume24h sales24h itemsCount ownersCount
@@ -4634,9 +4553,7 @@ const { assembleGiftDetailResponse, attrPercent, collectibleAliasIncludes, colle
   d1GiftComboFloor,
   d1GiftComboHistory,
   d1GiftSales,
-  externalJson,
   filterGiftHistoryRange,
-  getgemsGraphql,
   giftCollectionStatsSnapshotForPairs,
   giftModelStatsSnapshotForPairs,
   giftSnapshotKey,
@@ -4644,7 +4561,6 @@ const { assembleGiftDetailResponse, attrPercent, collectibleAliasIncludes, colle
   marketJson,
   marketSourceLabel,
   nanoToTon,
-  nanoTon,
   normalizeStickerKey,
   sameAddress,
   setCachedMapValue,
