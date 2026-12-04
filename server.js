@@ -8,6 +8,7 @@ const { Address } = require("@ton/core");
 const crypto = require("crypto");
 const giftPricePreview = require("./lib/gift-price-preview");
 const { mapLimit, settleWithin } = require("./lib/async-utils");
+const sourceHealth = require("./lib/source-health").createSourceHealth();
 
 // `__dirname` is unavailable after the CommonJS server is bundled for the
 // Cloudflare Node compatibility runtime. Local/Node startup keeps the project
@@ -4957,6 +4958,9 @@ async function handleApi(req, res, url) {
     }
   }
   if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
+  if (url.pathname === "/api/source-health") {
+    return json(res, 200, await sourceHealth.check());
+  }
   if (url.pathname === "/api/health") {
     return json(res, 200, {
       ok: true,
