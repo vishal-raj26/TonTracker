@@ -1,3 +1,5 @@
+const { createTelegramGiftMarket } = require("../lib/telegram-gift-market");
+const { runTelegramMarketScan } = require("../lib/telegram-market-scan");
 const fs = require("fs");
 const path = require("path");
 const { loadHistoricalGramUsd } = require("../lib/gram-usd-history");
@@ -102,6 +104,14 @@ let historicalTonUsdPointsPromise = null;
 let historicalTonUsdCoverage = { fromMs: 0, toMs: 0 };
 
 const hasTelegramWebViewAuth = Boolean(telegramApiId && telegramApiHash && telegramSession);
+// Telegram's own resale market, read with the same Telegram session. Only the
+// combinations wallets hold without a fresh price are scanned, a few per cycle.
+const telegramMarketScanEnabled = hasTelegramWebViewAuth && process.env.TELEGRAM_MARKET_SCAN !== "0";
+const telegramMarketTargetsPerPass = Math.max(1, Math.min(100, Number(process.env.TELEGRAM_MARKET_TARGETS_PER_PASS || 20)));
+const telegramMarketIntervalMs = Math.max(1000, Number(process.env.TELEGRAM_MARKET_REQUEST_INTERVAL_MS || 2000));
+let telegramMarketPausedUntil = 0;
+let telegramMarket = null;
+let telegramMarketClient = null;
 
 if (process.env.GIFT_SALES_EXACT_BACKFILL !== undefined) {
   console.warn("[gift-sales] GIFT_SALES_EXACT_BACKFILL is deprecated and ignored; use GIFT_SALES_BACKFILL_MODE=exact only for a targeted run");
@@ -1250,6 +1260,11 @@ async function main() {
     do {
       let nextCycleDelayMs = cycleDelayMs;
       try {
+        await scanTelegramMarket();
+      } catch (error) {
+        console.warn(`[telegram-market] pass failed: ${String(error.message || error).slice(0, 180)}`);
+      }
+      try {
         const result = await runCycle();
         if (result.backfillPending > 0 && !result.backfillBudgetExhausted) nextCycleDelayMs = incompleteCycleDelayMs;
       } catch (error) {
@@ -1265,6 +1280,57 @@ async function main() {
     } while (continuousMode);
   } finally {
     release();
+  }
+}
+
+async function scanTelegramMarket() {
+  if (!telegramMarketScanEnabled || Date.now() < telegramMarketPausedUntil) return null;
+  const [{ TelegramClient, MemoryStorage }, { convertFromGramjsSession }, { Long }] = await Promise.all([
+    import("@mtcute/node"),
+    import("@mtcute/convert"),
+    import("@mtcute/core"),
+  ]);
+  const client = new TelegramClient({
+    apiId: telegramApiId,
+    apiHash: telegramApiHash,
+    storage: new MemoryStorage(),
+    disableUpdates: true,
+  });
+  try {
+    await client.importSession(convertFromGramjsSession(telegramSession), true);
+    const connectTimeout = sleep(20_000).then(() => { throw new Error("Telegram connection timed out"); });
+    await Promise.race([client.connect(), connectTimeout]);
+    telegramMarketClient = client;
+    // Kept across passes so the gift catalogue and trait ids stay cached.
+    telegramMarket ||= createTelegramGiftMarket({
+      call: (request) => telegramMarketClient.call(request),
+      zeroLong: Long.ZERO,
+    });
+    const summary = await runTelegramMarketScan({
+      fetchTargets: async () => {
+        const payload = await fetchJson(`${registryUrl}/telegram-floor-targets?limit=${telegramMarketTargetsPerPass}`, {
+          headers: { authorization: `Bearer ${ingestSecret}` },
+        }, 3);
+        return Array.isArray(payload?.targets) ? payload.targets : [];
+      },
+      exactFloor: (target) => telegramMarket.exactFloor(target),
+      postResult: (body) => fetchJson(`${registryUrl}/ingest/telegram-floor-target-result`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${ingestSecret}` },
+        body,
+      }, 3),
+      sleep,
+      intervalMs: telegramMarketIntervalMs,
+      log: (message) => console.log(message),
+    });
+    if (summary.floodWaitSeconds) telegramMarketPausedUntil = Date.now() + (summary.floodWaitSeconds + 60) * 1000;
+    if (summary.targets) {
+      console.log(`[telegram-market] targets=${summary.targets} found=${summary.found} empty=${summary.empty} failed=${summary.failed}${summary.floodWaitSeconds ? ` floodWait=${summary.floodWaitSeconds}s` : ""}`);
+    }
+    return summary;
+  } finally {
+    telegramMarketClient = null;
+    await Promise.race([client.disconnect(), sleep(3000)]).catch(() => {});
   }
 }
 

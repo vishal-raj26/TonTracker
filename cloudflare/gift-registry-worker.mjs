@@ -25,7 +25,7 @@ function comboKey(model = "", backdrop = "") {
 function sourceKey(value = "") {
   const source = String(value || "").trim().toLowerCase();
   if (source.startsWith("thermos")) return "thermos";
-  if (source.includes("telegram")) return "telegram-retired";
+  if (source.includes("telegram")) return "telegram-marketplace";
   return key(source) || "unknown";
 }
 
@@ -56,15 +56,21 @@ function backdropComboBucket(bucket = {}) {
   return merged;
 }
 
-function mergeSourceBuckets(rows = []) {
+// Telegram Marketplace prices are scanned one combination at a time, so an
+// entry is only trusted while it is recent.
+const TELEGRAM_MARKET_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
+export function mergeSourceBuckets(rows = [], nowMs = Date.now()) {
   const merged = {};
   const listingCounts = new Map();
   for (const row of rows) {
-    if (sourceKey(row?.source) !== "thermos") continue;
+    const source = sourceKey(row?.source);
+    if (source !== "thermos" && source !== "telegram-marketplace") continue;
     const entries = backdropComboBucket(JSON.parse(row?.combinations_json || "{}"));
     for (const [targetKey, entry] of Object.entries(entries)) {
       const floorTon = Number(entry?.f || 0);
       if (!(floorTon > 0)) continue;
+      if (source === "telegram-marketplace" && !(Date.parse(entry?.t || "") > nowMs - TELEGRAM_MARKET_MAX_AGE_MS)) continue;
       listingCounts.set(targetKey, (listingCounts.get(targetKey) || 0) + Number(entry.l || 0));
       const current = merged[targetKey];
       if (!current || floorTon < Number(current.f || 0)) {
@@ -1867,6 +1873,7 @@ async function ingestTelegramFloorTargetResult(request, env) {
       p: "Telegram Marketplace",
       u: String(body.listingUrl || ""),
       i: String(body.listingId || ""),
+      t: snapshotAt,
     };
   } else {
     delete telegramEntries[combo];
