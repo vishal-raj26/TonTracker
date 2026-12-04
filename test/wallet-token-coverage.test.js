@@ -76,7 +76,9 @@ test("public NFT discovery remains available without an API key", async () => {
     Promise, Map, String, Number, Boolean,
     stickerCategoryCache: { address: new Map(), name: new Map() },
     liveCollectiblesRegistryCache: {}, tonApiKey: "", usdTonRate: 0,
-    tonUsdRate: async () => 0, settleWithin: require("../server").settleWithin,
+    getStickerCategoryCache: () => ({ address: new Map(), name: new Map() }),
+    getLiveCollectiblesRegistryCache: () => ({}),
+    tonUsdRate: async () => 0, settleWithin: require("../lib/async-utils").settleWithin,
     providerWithin: (promise) => promise,
     tonApi: async (pathname, options) => { calls.push({ pathname, options }); return { nft_items: [nft] }; },
     tonCenterWalletNfts: async () => { throw new Error("TonCenter offline"); },
@@ -163,7 +165,9 @@ test("wallet NFT discovery runs independent providers concurrently and bounded",
   assert.equal(shouldFallbackWalletNfts([]), true);
   assert.equal(shouldFallbackWalletNfts(undefined), true);
   assert.equal(shouldFallbackWalletNfts([{ address: "0:nft" }]), false);
-  const serverSource = fs.readFileSync(require.resolve("../server.js"), "utf8");
+  // server.js is being split into lib/ modules; check the code wherever it now lives.
+  const serverSource = ["../server.js", "../lib/telegram-miniapp.js", "../lib/sticker-market.js"]
+    .map((file) => fs.readFileSync(require.resolve(file), "utf8")).join("\n");
   assert.match(serverSource, /const \[directPayload, indirectPayload, tonCenterPayload\] = await Promise\.allSettled/);
   assert.match(serverSource, /providerWithin\(tonCenterWalletNfts\(address\), "toncenter-wallet-nfts", 12_000\)/);
   assert.match(serverSource, /\.\.\.\(tonCenterPayload\.status === "fulfilled" \? \(tonCenterPayload\.value\?\.nft_items \|\| \[\]\) : \[\]\)/);

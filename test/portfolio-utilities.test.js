@@ -25,3 +25,10 @@ test("refresh frequency cycles through bounded options and stops on disconnect",
   assert.match(disconnectSource, /walletConnected = false;\s*stopPortfolioRefresh\(\);/);
   assert.doesNotMatch(appSource, /window\.prompt\("Refresh frequency/);
 });
+
+test("settleWithin returns the fallback for slow or failing work and the value otherwise", async () => {
+  const { settleWithin } = require("../lib/async-utils");
+  assert.equal(await settleWithin(Promise.resolve(7), 50, 0), 7);
+  assert.equal(await settleWithin(Promise.reject(new Error("x")), 50, "fallback"), "fallback");
+  assert.equal(await settleWithin(new Promise(() => {}), 20, "late"), "late");
+});
