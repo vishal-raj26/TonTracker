@@ -6,25 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const {spawnSync}=require('node:child_process');
 const measuredQueries={compact:[],legacy:[]};
 
-function sqliteD1(schema) {
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(schema);
-  const queries = [];
-  return { sqlite, queries, prepare(sql) {
-    const build = (args = []) => ({ bind: (...values) => build(values),
-      async all() { queries.push({ sql, args }); return { results: sqlite.prepare(sql).all(...args) }; },
-      async first() { queries.push({ sql, args }); return sqlite.prepare(sql).get(...args) || null; },
-      async run() { queries.push({ sql, args }); return { meta: { changes: Number(sqlite.prepare(sql).run(...args).changes) } }; },
-    });
-    return build();
-  }, async batch(statements) {
-    sqlite.exec('BEGIN');
-    try { const results = []; for (const statement of statements) results.push(await statement.run()); sqlite.exec('COMMIT'); return results; }
-    catch (error) { sqlite.exec('ROLLBACK'); throw error; }
-  } };
-}
-
-module.exports = { sqliteD1 };
+const { sqliteD1 } = require('./fixtures/sqlite-d1');
 
 test('compact cap pruning preserves newest sparse evidence and visits only an indexed page', async () => {
   const { pruneCompactSalesDatabase } = await import('../cloudflare/gift-registry-worker.mjs');

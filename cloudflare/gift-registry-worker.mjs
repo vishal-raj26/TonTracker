@@ -1259,8 +1259,9 @@ export async function pruneCompactSalesDatabase(database, options = {}) {
   });
 }
 
-async function writeCompactSales(database, sales = [], perComboLimit = DEFAULT_SALES_PER_COMBO_LIMIT) {
+export async function writeCompactSales(database, sales = [], perComboLimit = DEFAULT_SALES_PER_COMBO_LIMIT) {
   let inserted = 0;
+  const changedSales = [];
   for (let index = 0; index < sales.length; index += 50) {
     const chunk = sales.slice(index, index + 50);
     const combos = [...new Map(chunk.map((sale) => [compactSaleComboKey(sale), sale])).values()];
@@ -1282,26 +1283,24 @@ async function writeCompactSales(database, sales = [], perComboLimit = DEFAULT_S
       const comboId = comboResults[comboIndex]?.results?.[0]?.combo_id;
       if (comboId) comboIds.set(compactSaleComboKey(sale), Number(comboId));
     });
-    const result = await database.batch(chunk
+    // A sale is an immutable fact: re-sent sales are skipped instead of being
+    // rewritten, except to fill a historical USD rate that was missing. Every
+    // rewrite costs D1 row writes, and the sales worker re-sends the latest
+    // page of every collection each cycle.
+    const writable = chunk
       .map((sale) => ({ sale, comboId: comboIds.get(compactSaleComboKey(sale)) }))
-      .filter(({ comboId }) => Number.isFinite(comboId))
+      .filter(({ comboId }) => Number.isFinite(comboId));
+    const result = await database.batch(writable
       .map(({ sale, comboId }) => database.prepare(
         `INSERT INTO gift_sale_events (
           sale_id, combo_id, marketplace, slug, gift_id, gift_number,
           price_nano, price_usd_micros, ton_usd_micros, rate_at, sold_at, ingested_at
         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
         ON CONFLICT(sale_id) DO UPDATE SET
-          combo_id=excluded.combo_id,
-          marketplace=excluded.marketplace,
-          slug=excluded.slug,
-          gift_id=excluded.gift_id,
-          gift_number=excluded.gift_number,
-          price_nano=excluded.price_nano,
-          price_usd_micros=CASE WHEN excluded.price_usd_micros > 0 THEN excluded.price_usd_micros ELSE gift_sale_events.price_usd_micros END,
-          ton_usd_micros=CASE WHEN excluded.ton_usd_micros > 0 THEN excluded.ton_usd_micros ELSE gift_sale_events.ton_usd_micros END,
-          rate_at=CASE WHEN excluded.rate_at > 0 THEN excluded.rate_at ELSE gift_sale_events.rate_at END,
-          sold_at=excluded.sold_at,
-          ingested_at=excluded.ingested_at`
+          price_usd_micros=excluded.price_usd_micros,
+          ton_usd_micros=excluded.ton_usd_micros,
+          rate_at=excluded.rate_at
+        WHERE gift_sale_events.price_usd_micros = 0 AND excluded.price_usd_micros > 0`
       ).bind(
         sale.saleId, comboId, sale.marketplace, sale.slug, sale.giftId, sale.giftNumber,
         Math.round(sale.priceTon * 1_000_000_000),
@@ -1311,9 +1310,14 @@ async function writeCompactSales(database, sales = [], perComboLimit = DEFAULT_S
         Math.floor(new Date(sale.soldAt).getTime() / 1000),
         Math.floor(new Date(sale.ingestedAt).getTime() / 1000)
       )));
-    inserted += result.reduce((sum, entry) => sum + Number(entry.meta?.changes || 0), 0);
+    result.forEach((entry, entryIndex) => {
+      const changes = Number(entry.meta?.changes || 0);
+      inserted += changes;
+      if (changes > 0) changedSales.push(writable[entryIndex].sale);
+    });
   }
-  await pruneTouchedSaleCombos(database, sales, perComboLimit);
+  // Only combinations that actually gained rows can exceed their cap.
+  if (changedSales.length) await pruneTouchedSaleCombos(database, changedSales, perComboLimit);
   return inserted;
 }
 
