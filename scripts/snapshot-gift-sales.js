@@ -51,6 +51,11 @@ const backfillRequestBudget = Math.max(25, Math.min(10000, Number(process.env.GI
 // expensive and repeatedly trips the provider rate limit. `exact` remains an
 // opt-in repair mode for a deliberately targeted run only.
 const backfillMode = String(process.env.GIFT_SALES_BACKFILL_MODE || "chronological").trim().toLowerCase();
+// Cap the history backfill's D1 writes per UTC day so it fits the Cloudflare
+// free plan (100k rows written/day, shared with the floor worker). New sales
+// from the latest pages are always kept; only the archive walk waits.
+const { createDailyBudget } = require("../lib/daily-budget");
+const backfillDailyRowBudget = createDailyBudget(Math.max(0, Number(process.env.GIFT_SALES_BACKFILL_DAILY_ROWS ?? 15000)));
 const exactBackfillEnabled = backfillMode === "exact";
 const exactRequestBudget = Math.max(100, Number(process.env.GIFT_SALES_EXACT_REQUESTS_PER_CYCLE || 500));
 const salesPerComboTarget = Math.max(3, Math.min(20, Number(process.env.GIFT_SALES_PER_COMBO || 10)));
@@ -1148,7 +1153,10 @@ async function runCycle() {
     message: `${retentionDays}D backfill pending for ${pendingBackfills.length} collections`,
   });
   let remainingBackfillRequests = backfillRequestBudget;
-  for (let index = 0; index < pendingBackfills.length && remainingBackfillRequests > 0; index += 1) {
+  if (backfillDailyRowBudget.exhausted() && pendingBackfills.length) {
+    console.log(`[gift-sales-backfill] daily row budget (${backfillDailyRowBudget.limit}) used; archive resumes in ${Math.round(backfillDailyRowBudget.msUntilReset() / 60000)} min`);
+  }
+  for (let index = 0; index < pendingBackfills.length && remainingBackfillRequests > 0 && !backfillDailyRowBudget.exhausted(); index += 1) {
     if (exactBackfillEnabled && remainingExactRequests <= 0) break;
     const collection = pendingBackfills[index];
     const savedBackfillState = backfillStates.get(collectionIdentity(collection)) || null;
@@ -1171,6 +1179,7 @@ async function runCycle() {
       if (exactBackfillEnabled) remainingExactRequests -= usedRequests;
       const result = await uploadSales(backfill);
       inserted += Number(result.inserted || 0);
+      backfillDailyRowBudget.spend(backfill.sales.length);
       const complete = Boolean(backfill.complete);
       if (complete) backfillCompleted += 1;
       console.log(`[gift-sales-${exactBackfillEnabled ? "exact" : "backfill"}] [${index + 1}/${pendingBackfills.length}] ${collection}: requests=${backfill.pagesScanned} next=${backfill.nextPage}${backfill.totalCombinations ? `/${backfill.totalCombinations}` : ""} accepted=${backfill.sales.length} inserted=${Number(result.inserted || 0)} complete=${complete} budgetLeft=${remainingBackfillRequests}`);
@@ -1204,7 +1213,7 @@ async function runCycle() {
     message: `latest=${completed}/${collections.length} inserted=${inserted} failed=${failed} backfill=${backfillTotalCompleted}/${collections.length} pending=${backfillPending} backfillFailed=${backfillFailed} duration=${Math.round(durationMs / 1000)}s`,
   });
   console.log(`[gift-sales] ${cyclePhase}: latest=${completed}/${collections.length} failed=${failed} inserted=${inserted} backfill=${backfillTotalCompleted}/${collections.length} pending=${backfillPending} backfillFailed=${backfillFailed} duration=${Math.round(durationMs / 1000)}s`);
-  return { completed, failed, inserted, backfillCompleted, backfillFailed, backfillPending, durationMs };
+  return { completed, failed, inserted, backfillCompleted, backfillFailed, backfillPending, backfillBudgetExhausted: backfillDailyRowBudget.exhausted(), durationMs };
 }
 
 function acquireLock() {
@@ -1242,7 +1251,7 @@ async function main() {
       let nextCycleDelayMs = cycleDelayMs;
       try {
         const result = await runCycle();
-        if (result.backfillPending > 0) nextCycleDelayMs = incompleteCycleDelayMs;
+        if (result.backfillPending > 0 && !result.backfillBudgetExhausted) nextCycleDelayMs = incompleteCycleDelayMs;
       } catch (error) {
         if (!continuousMode) throw error;
         const message = String(error.message || error).slice(0, 180);
