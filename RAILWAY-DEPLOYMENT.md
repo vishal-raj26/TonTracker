@@ -16,6 +16,33 @@ TON DNS, Telegram username and anonymous-number tracking was removed on
 2026-11-17. The former `dns-d1-ingest-cron`, `username-market-cron` and
 `identity-baseline-cron` services must not be redeployed.
 
+## How Deploys Happen
+
+Every push to `main` on GitHub (`vishal-raj26/TonTracker`) deploys automatically:
+
+| Target | Platform | Build | Deploy |
+| --- | --- | --- | --- |
+| TonTrack API | Railway (auto-deploy from `main`) | Railway default | `npm start` |
+| Gift floor singleton | Railway (auto-deploy from `main`) | Railway default | `npm start` |
+| Gift sales singleton | Railway | auto-deploy **off** while D1 usage is being watched | redeploy by hand |
+| `tontrack-app-edge` | Cloudflare Workers Builds | `npm run build:edge` | `npx wrangler deploy -c wrangler-app.jsonc` |
+| `tontrack-gift-registry` | Cloudflare Workers Builds | none | `npx wrangler deploy` |
+
+`wrangler.jsonc` must keep `"name": "tontrack-gift-registry"`. If Cloudflare offers to
+rename it to match a Worker, decline: `test/wrangler-config-names.test.js` fails on a
+renamed config because a rename once deployed registry code over the app edge.
+
+The app edge is a thin front door: it serves static assets and `/api/telegram/*`, and
+proxies every other `/api/*` request to the Railway API (`HEAVY_API_ORIGIN` in
+`wrangler-app.jsonc`). It reaches the registry through the `REGISTRY_SERVICE` binding.
+
+### Cloudflare free-plan budget
+
+D1 allows 5M rows read and 100k rows written per day (resets 00:00 UTC). Exceeding it
+makes the registry return Error 1101 and gift prices go missing until the reset. The
+sales worker's archive walk is capped by `GIFT_SALES_BACKFILL_DAILY_ROWS`; check D1
+usage in the Cloudflare dashboard a few hours after re-enabling that worker.
+
 ## Required Variables
 
 Set D1 read credentials on the API service. The API must not run background
