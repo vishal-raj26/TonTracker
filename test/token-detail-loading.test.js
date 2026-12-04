@@ -53,7 +53,7 @@ test("native chart, market and network sources start independently", async () =>
     tokenDetailCache: new Map(), isNativeTonSymbol: () => true,
     chartFromBestSources: () => pending("chart"), geckoFetch: () => pending("market"),
     tonStatSnapshot: () => pending("network") });
-  vm.runInContext(section(server, "async function tokenDetailData(", "function readSnapshots("), context);
+  vm.runInContext(section(server, "async function tokenDetailData(", "const { approximateWalletHistory"), context);
   const request = context.tokenDetailData(new URL("http://local/?symbol=GRAM&range=week"));
   assert.deepEqual(started, ["chart", "market", "network"]);
   resolvers.chart({ source: "verified", points: [{ price: 1.5 }] });
@@ -70,7 +70,7 @@ test("optional native market/network failures do not discard a verified chart", 
     chartFromBestSources: async () => ({ source: "verified", points: [{ price: 1.5 }] }),
     geckoFetch: async () => { throw new Error("market unavailable"); },
     tonStatSnapshot: async () => { throw new Error("network unavailable"); } });
-  vm.runInContext(section(server, "async function tokenDetailData(", "function readSnapshots("), context);
+  vm.runInContext(section(server, "async function tokenDetailData(", "const { approximateWalletHistory"), context);
   const result = await context.tokenDetailData(new URL("http://local/?symbol=GRAM"));
   assert.equal(result.chart[0].price, 1.5);
   assert.equal(result.metrics.marketCap, null);
