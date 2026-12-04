@@ -2275,12 +2275,28 @@ function modelStatsNumber(...values) {
   return null;
 }
 
+// Dune answers 401/402/403 when the key is invalid or its credits are used up.
+// Stop calling it for a day instead of failing every 15 minutes, and keep any
+// stats already loaded. The UI shows unavailable stats rather than guesses.
+let duneSuspendedUntil = 0;
+function duneAvailable() {
+  return Boolean(duneApiKey) && Date.now() >= duneSuspendedUntil;
+}
+function noteDuneFailure(status) {
+  const code = Number(status || 0);
+  const pauseMs = [401, 402, 403].includes(code) ? 24 * 60 * 60 * 1000 : code === 429 ? 60 * 60 * 1000 : 0;
+  if (!pauseMs) return;
+  const wasActive = Date.now() >= duneSuspendedUntil;
+  duneSuspendedUntil = Date.now() + pauseMs;
+  if (wasActive) console.warn(`[dune] paused for ${Math.round(pauseMs / 3600000)}h after HTTP ${code}`);
+}
+
 function duneSqlString(value = "") {
   return `'${String(value || "").replace(/'/g, "''")}'`;
 }
 
 async function executeDuneSql(sql = "", { timeoutMs = 30000 } = {}) {
-  if (!duneApiKey || !sql.trim()) return [];
+  if (!duneAvailable() || !sql.trim()) return [];
   const executeResponse = await fetch("https://api.dune.com/api/v1/sql/execute", {
     method: "POST",
     headers: {
@@ -2290,7 +2306,10 @@ async function executeDuneSql(sql = "", { timeoutMs = 30000 } = {}) {
     },
     body: JSON.stringify({ sql, performance: "small" }),
   });
-  if (!executeResponse.ok) throw new Error(`Dune SQL execute failed (${executeResponse.status})`);
+  if (!executeResponse.ok) {
+    noteDuneFailure(executeResponse.status);
+    throw new Error(`Dune SQL execute failed (${executeResponse.status})`);
+  }
   const execution = await executeResponse.json();
   const executionId = execution?.execution_id;
   if (!executionId) throw new Error("Dune SQL execute did not return an execution id");
@@ -2422,14 +2441,18 @@ GROUP BY 1`;
 }
 
 async function latestDuneGiftModelStatsRows() {
-  if (!duneApiKey || !duneGiftModelStatsQueryId) return [];
+  if (!duneGiftModelStatsQueryId) return [];
+  if (!duneAvailable()) return duneGiftModelStatsCache.rows || [];
   if (duneGiftModelStatsCache.expiresAt > Date.now()) return duneGiftModelStatsCache.rows;
   if (duneGiftModelStatsCache.promise) return duneGiftModelStatsCache.promise;
   duneGiftModelStatsCache.promise = fetch(`https://api.dune.com/api/v1/query/${encodeURIComponent(duneGiftModelStatsQueryId)}/results`, {
     headers: { "x-dune-api-key": duneApiKey, "accept": "application/json" },
   })
     .then(async (response) => {
-      if (!response.ok) throw new Error(`Dune model stats failed (${response.status})`);
+      if (!response.ok) {
+        noteDuneFailure(response.status);
+        throw new Error(`Dune model stats failed (${response.status})`);
+      }
       const payload = await response.json();
       const rows = Array.isArray(payload?.result?.rows) ? payload.result.rows : [];
       const normalized = rows.map(normalizeDuneGiftModelStatsRow).filter(Boolean);
@@ -2438,21 +2461,25 @@ async function latestDuneGiftModelStatsRows() {
     })
     .catch((error) => {
       duneGiftModelStatsCache.promise = null;
-      console.warn(`[dune-model-stats] ${error.message}`);
-      return [];
+      if (duneAvailable()) console.warn(`[dune-model-stats] ${error.message}`);
+      return duneGiftModelStatsCache.rows || [];
     });
   return duneGiftModelStatsCache.promise;
 }
 
 async function latestDuneGiftCollectionStatsRows() {
-  if (!duneApiKey || !duneGiftCollectionStatsQueryId) return [];
+  if (!duneGiftCollectionStatsQueryId) return [];
+  if (!duneAvailable()) return duneGiftCollectionStatsCache.rows || [];
   if (duneGiftCollectionStatsCache.expiresAt > Date.now()) return duneGiftCollectionStatsCache.rows;
   if (duneGiftCollectionStatsCache.promise) return duneGiftCollectionStatsCache.promise;
   duneGiftCollectionStatsCache.promise = fetch(`https://api.dune.com/api/v1/query/${encodeURIComponent(duneGiftCollectionStatsQueryId)}/results`, {
     headers: { "x-dune-api-key": duneApiKey, "accept": "application/json" },
   })
     .then(async (response) => {
-      if (!response.ok) throw new Error(`Dune collection stats failed (${response.status})`);
+      if (!response.ok) {
+        noteDuneFailure(response.status);
+        throw new Error(`Dune collection stats failed (${response.status})`);
+      }
       const payload = await response.json();
       const rows = Array.isArray(payload?.result?.rows) ? payload.result.rows : [];
       const normalized = rows.map(normalizeDuneGiftCollectionStatsRow).filter(Boolean);
@@ -2461,8 +2488,8 @@ async function latestDuneGiftCollectionStatsRows() {
     })
     .catch((error) => {
       duneGiftCollectionStatsCache.promise = null;
-      console.warn(`[dune-collection-stats] ${error.message}`);
-      return [];
+      if (duneAvailable()) console.warn(`[dune-collection-stats] ${error.message}`);
+      return duneGiftCollectionStatsCache.rows || [];
     });
   return duneGiftCollectionStatsCache.promise;
 }
@@ -2562,7 +2589,7 @@ async function giftModelStatsSnapshotForPairs(pairs = [], { waitMs = 0 } = {}) {
 }
 
 function prewarmGiftCollectionStats(reason = "scheduled") {
-  if (!duneApiKey || !duneGiftCollectionStatsQueryId) return;
+  if (!duneAvailable() || !duneGiftCollectionStatsQueryId) return;
   Promise.all([
     latestDuneGiftCollectionStatsRows(),
     latestDuneGiftModelStatsRows(),
