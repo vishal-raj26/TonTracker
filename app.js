@@ -6269,6 +6269,24 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// History status is polled with a growing gap and gives up after a bounded
+// number of checks, so an open tab can never hammer the API forever. Polling
+// also pauses while the app is in the background.
+const HISTORY_STATUS_FIRST_DELAY_MS = 3500;
+const HISTORY_STATUS_MAX_DELAY_MS = 60_000;
+const HISTORY_STATUS_MAX_POLLS = 20;
+let historyStatusPolls = 0;
+
+function nextHistoryStatusDelay(polls) {
+  return Math.min(HISTORY_STATUS_MAX_DELAY_MS, Math.round(HISTORY_STATUS_FIRST_DELAY_MS * 1.5 ** Math.max(0, polls - 1)));
+}
+
+function scheduleHistoryStatusPoll() {
+  historyStatusPolls += 1;
+  if (historyStatusPolls > HISTORY_STATUS_MAX_POLLS) return;
+  historyStatusTimer = setTimeout(pollHistoryStatus, nextHistoryStatusDelay(historyStatusPolls));
+}
+
 function stopHistoryStatusPolling() {
   if (historyStatusTimer) {
     clearTimeout(historyStatusTimer);
@@ -6277,8 +6295,10 @@ function stopHistoryStatusPolling() {
 }
 
 async function pollHistoryStatus() {
+  historyStatusTimer = 0;
   if (!liveWalletAddress) return;
   if (!isGraphHistoryLoadingEnabled()) return;
+  if (typeof document !== "undefined" && document.hidden) return;
   const requestWalletAddress = liveWalletAddress;
   const requestWalletKey = walletStateKey(requestWalletAddress);
   try {
@@ -6293,19 +6313,26 @@ async function pollHistoryStatus() {
         refreshLiveHistory(item.range, { renderWhenDone: activePortfolioRange() === item.range, force: true }).catch(() => {});
       }
     }
-    if (!payload.isComplete) {
-      historyStatusTimer = setTimeout(pollHistoryStatus, 3500);
-    }
+    if (!payload.isComplete) scheduleHistoryStatusPoll();
   } catch (error) {
     console.warn("History status poll failed", error);
-    historyStatusTimer = setTimeout(pollHistoryStatus, 6000);
+    scheduleHistoryStatusPoll();
   }
 }
 
 function startHistoryStatusPolling() {
   if (!isGraphHistoryLoadingEnabled()) return;
   stopHistoryStatusPolling();
+  historyStatusPolls = 0;
   historyStatusTimer = setTimeout(pollHistoryStatus, 800);
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && liveWalletAddress && !historyStatusTimer && historyStatusPolls <= HISTORY_STATUS_MAX_POLLS) {
+      historyStatusTimer = setTimeout(pollHistoryStatus, 800);
+    }
+  });
 }
 
 async function preloadLiveHistoryRanges() {
