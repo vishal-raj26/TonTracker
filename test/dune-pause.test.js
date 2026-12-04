@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+const server = fs.readFileSync(path.join(__dirname, "..", "lib", "dune-gift-stats.js"), "utf8");
 const start = server.indexOf("let duneSuspendedUntil = 0;");
 const end = server.indexOf("function duneSqlString");
 
