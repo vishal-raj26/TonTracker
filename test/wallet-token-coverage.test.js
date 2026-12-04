@@ -101,7 +101,7 @@ test("public NFT discovery remains available without an API key", async () => {
 for (const accountFails of [false, true]) {
   test(`wallet import handles image timeout when account ${accountFails ? "fails first" : "finishes later"}`, async () => {
     const source = fs.readFileSync(require.resolve("../server.js"), "utf8");
-    const walletFunction = source.slice(source.indexOf("async function walletImport("), source.indexOf("function classifyCollectible("));
+    const walletFunction = source.slice(source.indexOf("async function walletImport("), source.indexOf("const { classifyNft,"));
     const accountError = new Error("account unavailable");
     const inspectedFallback = new Error("inspected image fallback");
     let requestedPublicJettons = false;
@@ -166,7 +166,7 @@ test("wallet NFT discovery runs independent providers concurrently and bounded",
   assert.equal(shouldFallbackWalletNfts(undefined), true);
   assert.equal(shouldFallbackWalletNfts([{ address: "0:nft" }]), false);
   // server.js is being split into lib/ modules; check the code wherever it now lives.
-  const serverSource = ["../server.js", "../lib/telegram-miniapp.js", "../lib/sticker-market.js"]
+  const serverSource = ["../server.js", "../lib/telegram-miniapp.js", "../lib/sticker-market.js", "../lib/gift-pricing.js"]
     .map((file) => fs.readFileSync(require.resolve(file), "utf8")).join("\n");
   assert.match(serverSource, /const \[directPayload, indirectPayload, tonCenterPayload\] = await Promise\.allSettled/);
   assert.match(serverSource, /providerWithin\(tonCenterWalletNfts\(address\), "toncenter-wallet-nfts", 12_000\)/);
