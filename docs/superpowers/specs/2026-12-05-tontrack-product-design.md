@@ -165,15 +165,16 @@ Mini Apps can't notify on their own, so the TonTrack bot delivers the digest and
 
 ## Wrapped must handle a crowd
 
-**Requirement:** at least 100 people opening Wrapped at the same moment all get their full Wrapped, with no errors and no missing slides. Proven by a load test with 100 simulated users before launch.
+**Requirement:** each person's Wrapped is generated live the moment they open it — no waiting line. 100 people opening at the same moment are all generated in parallel, and the Telegram-based part is ready in about 1–2 seconds for each of them. Proven by a load test with 100 simultaneous simulated users before launch.
 
 How *(Claude's call, builder may refine)*:
-- **Build once, then serve from cache.** Each user's Wrapped is computed once, stored, and served instantly on every later open and every card check.
-- **A queue, not a stampede.** New users join a queue that keeps Telegram and our APIs under their rate limits. While it builds, the user sees the intro animation (part of the experience, like Spotify's opener), then slides appear in order as they're ready — the first slides need the least data.
-- **No per-gift Telegram calls on the critical path.** Values come from per-collection data we already hold (floors, base gift prices), shared across all users. Per-gift Telegram details (edition, rarity) come with the gift list itself; anything extra is fetched once per gift and cached for everyone.
-- **Pre-warm before launch:** gift catalog, floors for every collection/model/backdrop, Telegram's economy stats, Newcomer slides — so Newcomer Wrapped needs almost no live calls.
-- **Cards are drawn on the user's phone**, not the server; the server only stores the snapshot and image for the check code.
-- **Within free-plan limits:** D1 reads/writes per user are counted and budgeted; static art is served from the Cloudflare edge cache.
+- **Shared data preloaded in server memory** before launch and kept fresh: gift catalog and base prices, floors for every collection/model/backdrop, Telegram's economy stats, Newcomer slide data. Generating one person's Wrapped then needs no outside calls for any of this — it's computation.
+- **Per-person data is only 2–3 Telegram bot calls** (profile via `getChat`, gifts via `getUserGifts`), run concurrently for all users — no shared serial queue.
+- **Wallet slides** (optional) fetch from several blockchain providers in parallel with API keys, never through a single serial line; they come last in the story so they are ready by the time the person reaches them.
+- **Result is saved after generation** so reopening and card checks are instant and don't repeat the work.
+- **Cards are drawn on the user's phone**, not the server.
+- **Build note:** today's server sends all TonAPI calls through one global serial queue (4.2 s apart without a key). That must be replaced with concurrent requests under a per-provider rate budget.
+- Within free-plan limits: D1 usage per user is budgeted; static art is served from the Cloudflare edge cache.
 
 ## Constraints and risks
 - Free-plan limits (Cloudflare D1 reads/writes per day; Railway). Wrapped traffic spikes need caching per user and per gift.
