@@ -163,6 +163,18 @@ Mini Apps can't notify on their own, so the TonTrack bot delivers the digest and
 - Wrapped: Spotify-Wrapped-level story experience.
 - Must not read as coded or AI-made.
 
+## Wrapped must handle a crowd
+
+**Requirement:** at least 100 people opening Wrapped at the same moment all get their full Wrapped, with no errors and no missing slides. Proven by a load test with 100 simulated users before launch.
+
+How *(Claude's call, builder may refine)*:
+- **Build once, then serve from cache.** Each user's Wrapped is computed once, stored, and served instantly on every later open and every card check.
+- **A queue, not a stampede.** New users join a queue that keeps Telegram and our APIs under their rate limits. While it builds, the user sees the intro animation (part of the experience, like Spotify's opener), then slides appear in order as they're ready — the first slides need the least data.
+- **No per-gift Telegram calls on the critical path.** Values come from per-collection data we already hold (floors, base gift prices), shared across all users. Per-gift Telegram details (edition, rarity) come with the gift list itself; anything extra is fetched once per gift and cached for everyone.
+- **Pre-warm before launch:** gift catalog, floors for every collection/model/backdrop, Telegram's economy stats, Newcomer slides — so Newcomer Wrapped needs almost no live calls.
+- **Cards are drawn on the user's phone**, not the server; the server only stores the snapshot and image for the check code.
+- **Within free-plan limits:** D1 reads/writes per user are counted and budgeted; static art is served from the Cloudflare edge cache.
+
 ## Constraints and risks
 - Free-plan limits (Cloudflare D1 reads/writes per day; Railway). Wrapped traffic spikes need caching per user and per gift.
 - Telegram rate limits: Bot API is the main path; MTProto calls are cached per gift.
